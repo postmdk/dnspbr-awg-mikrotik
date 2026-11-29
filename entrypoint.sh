@@ -17,9 +17,7 @@ DNSPBR_LISTEN="${DNSPBR_LISTEN:-0.0.0.0}"
 DNSPBR_PORT="${DNSPBR_PORT:-53}"
 DNSPBR_UPSTREAM="${DNSPBR_UPSTREAM:-9.9.9.10}"
 DNSPBR_RANGE="${DNSPBR_RANGE:-10.64.0.0/15}"
-DNSPBR_MARK="${DNSPBR_MARK:-0x100}"
 DNSPBR_TABLE="${DNSPBR_TABLE:-dnsmap}"
-DNSPBR_ROUTE_TABLE="${DNSPBR_ROUTE_TABLE:-100}"
 DNSPBR_INTERFACE="${DNSPBR_INTERFACE:-wg0}"
 
 # Docker-интерфейс и отдельная таблица для транзитного трафика.
@@ -27,7 +25,7 @@ DOCKER_INTERFACE="${DOCKER_INTERFACE:-eth0}"
 DOCKER_ROUTE_TABLE="${DOCKER_ROUTE_TABLE:-101}"
 
 AWG_PID=""
-DNSPBR_PID=""
+DNSMAP_PID=""
 
 cleanup() {
     echo "Stopping services..."
@@ -36,7 +34,6 @@ cleanup() {
 
     ip rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
     ip -6 rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
-    ip rule del fwmark "${DNSPBR_MARK}" lookup "${DNSPBR_ROUTE_TABLE}" 2>/dev/null || true
 
     nft delete table inet awg_nat 2>/dev/null || true
     ip link del wg0 2>/dev/null || true
@@ -148,13 +145,7 @@ ip rule add iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" pref 300
 ip -6 rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
 ip -6 rule add iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" pref 300
 
-# 6. Сохраняем существующую DNS PBR-маршрутизацию.
-ip route replace default dev "${DNSPBR_INTERFACE}" table "${DNSPBR_ROUTE_TABLE}"
-
-#ip rule del fwmark "${DNSPBR_MARK}" lookup "${DNSPBR_ROUTE_TABLE}" 2>/dev/null || true
-#ip rule add fwmark "${DNSPBR_MARK}" lookup "${DNSPBR_ROUTE_TABLE}" pref 250
-
-# 7. NAT на wg0. Не используем flush ruleset:
+# 6. NAT на wg0. Не используем flush ruleset:
 # чужие таблицы и правила nftables должны остаться нетронутыми.
 nft delete table inet awg_nat 2>/dev/null || true
 nft -f - <<EOF
@@ -167,15 +158,12 @@ table inet awg_nat {
 EOF
 
 # 8. Запускаем dnspbr.
-/usr/local/bin/dnspbr \
+/usr/local/bin/dnsmap \
   -a "${DNSPBR_LISTEN}" \
   -p "${DNSPBR_PORT}" \
   -u "${DNSPBR_UPSTREAM}" \
-  -r "${DNSPBR_RANGE}" \
-#  -m "${DNSPBR_MARK}" \
-#  -t "${DNSPBR_TABLE}" \
-#  -T "${DNSPBR_ROUTE_TABLE}" \
-#  -i "${DNSPBR_INTERFACE}" &
-DNSPBR_PID=$!
+  -r "${DNSPBR_RANGE}" &
 
-wait -n "${AWG_PID}" "${DNSPBR_PID}" 2>/dev/null || wait "${AWG_PID}"
+DNSMAP_PID=$!
+
+wait -n "${AWG_PID}" "${DNSMAP_PID}" 2>/dev/null || wait "${AWG_PID}"
