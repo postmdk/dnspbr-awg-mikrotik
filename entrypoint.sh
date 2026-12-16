@@ -1,7 +1,6 @@
 #!/bin/sh
 set -e
 
-# Переменные окружения (задаются в /container/envs на MikroTik)
 AWG_ADDR="${AWG_ADDR:-10.7.1.6/24}"
 AWG_CLIENT_PRIV="${AWG_CLIENT_PRIV:?AWG_CLIENT_PRIV is required}"
 AWG_CLIENT_PUB="${AWG_CLIENT_PUB:?AWG_CLIENT_PUB is required}"
@@ -17,39 +16,51 @@ DNSPBR_LISTEN="${DNSPBR_LISTEN:-0.0.0.0}"
 DNSPBR_PORT="${DNSPBR_PORT:-53}"
 DNSPBR_UPSTREAM="${DNSPBR_UPSTREAM:-9.9.9.10}"
 DNSPBR_RANGE="${DNSPBR_RANGE:-10.64.0.0/15}"
-DNSPBR_TABLE="${DNSPBR_TABLE:-dnsmap}"
-DNSPBR_INTERFACE="${DNSPBR_INTERFACE:-wg0}"
 
-# Docker-интерфейс и отдельная таблица для транзитного трафика.
 DOCKER_INTERFACE="${DOCKER_INTERFACE:-eth0}"
 DOCKER_ROUTE_TABLE="${DOCKER_ROUTE_TABLE:-101}"
 
+ARCH="$(uname -m)"
 AWG_PID=""
 DNSMAP_PID=""
+AWG_REMOTE_HOST=""
 
 cleanup() {
     echo "Stopping services..."
-    [ -n "${DNSPBR_PID}" ] && kill "${DNSPBR_PID}" 2>/dev/null || true
+    [ -n "${DNSMAP_PID}" ] && kill "${DNSMAP_PID}" 2>/dev/null || true
     [ -n "${AWG_PID}" ] && kill "${AWG_PID}" 2>/dev/null || true
+
+    case "${ARCH}" in
+        armv7l)
+            iptables-legacy -w -t nat -D POSTROUTING -o wg0 -j MASQUERADE 2>/dev/null || true
+            iptables-legacy -w -t nat -D PREROUTING -d "${DNSPBR_RANGE}" -j DNSMAP 2>/dev/null || true
+            ;;
+        *)
+            nft delete table inet awg_nat 2>/dev/null || true
+            ;;
+    esac
 
     ip rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
     ip -6 rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
 
-    nft delete table inet awg_nat 2>/dev/null || true
+    if [ -n "${AWG_REMOTE_HOST}" ]; then
+        case "${AWG_REMOTE_HOST}" in
+            *:*) ip -6 route del "${AWG_REMOTE_HOST}/128" 2>/dev/null || true ;;
+            *)   ip route del "${AWG_REMOTE_HOST}/32" 2>/dev/null || true ;;
+        esac
+    fi
+
     ip link del wg0 2>/dev/null || true
     exit 0
 }
 trap cleanup TERM INT
 
-# 1. Запускаем awg-proxy.
-# Его соединение с AWG_REMOTE должно оставаться вне VPN.
 /usr/local/bin/awg-proxy \
     -l "127.0.0.1:${AWG_LOCAL_PORT}" \
     -r "${AWG_REMOTE}" \
     ${AWG_PARAMS} &
 AWG_PID=$!
 
-# 2. Поднимаем WireGuard-интерфейс.
 ip link del wg0 2>/dev/null || true
 ip link add wg0 type wireguard
 ip address add "${AWG_ADDR}" dev wg0
@@ -68,15 +79,12 @@ PersistentKeepalive = 25
 EOF
 
 if [ -n "${AWG_PSK}" ]; then
-    echo "PresharedKey = ${AWG_PSK}" >> "${WG_CONF}"
+    printf "PresharedKey = %s\n" "${AWG_PSK}" >> "${WG_CONF}"
 fi
 
 wg setconf wg0 "${WG_CONF}"
 rm -f "${WG_CONF}"
 
-# 3. Закрепляем маршрут до AWG-сервера через исходный Docker-шлюз.
-# Это исключение обязательно: awg-proxy должен доставлять транспортные
-# UDP-пакеты до сервера через eth0, а не пытаться отправить их в wg0.
 case "${AWG_REMOTE}" in
     \[*\]:*)
         AWG_REMOTE_HOST="${AWG_REMOTE#\[}"
@@ -130,25 +138,27 @@ case "${AWG_REMOTE_HOST}" in
         ;;
 esac
 
-# 4. Весь исходящий трафик самого контейнера направляем через wg0.
 ip route replace default dev wg0
-ip -6 route replace default dev wg0
+ip -6 route replace default dev wg0 2>/dev/null || true
 
-# 5. Весь транзитный трафик, пришедший с Docker-интерфейса,
-# также направляем через wg0.
 ip route replace default dev wg0 table "${DOCKER_ROUTE_TABLE}"
-ip -6 route replace default dev wg0 table "${DOCKER_ROUTE_TABLE}"
+ip -6 route replace default dev wg0 table "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
 
 ip rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
 ip rule add iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" pref 300
 
 ip -6 rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
-ip -6 rule add iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" pref 300
+ip -6 rule add iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" pref 300 2>/dev/null || true
 
-# 6. NAT на wg0. Не используем flush ruleset:
-# чужие таблицы и правила nftables должны остаться нетронутыми.
-nft delete table inet awg_nat 2>/dev/null || true
-nft -f - <<EOF
+case "${ARCH}" in
+    armv7l)
+        if ! iptables-legacy -w -t nat -C POSTROUTING -o wg0 -j MASQUERADE 2>/dev/null; then
+            iptables-legacy -w -t nat -A POSTROUTING -o wg0 -j MASQUERADE
+        fi
+        ;;
+    *)
+        nft delete table inet awg_nat 2>/dev/null || true
+        nft -f - <<EOF
 table inet awg_nat {
     chain postrouting {
         type nat hook postrouting priority srcnat; policy accept;
@@ -156,14 +166,14 @@ table inet awg_nat {
     }
 }
 EOF
+        ;;
+esac
 
-# 8. Запускаем dnspbr.
 /usr/local/bin/dnsmap \
-  -a "${DNSPBR_LISTEN}" \
-  -p "${DNSPBR_PORT}" \
-  -u "${DNSPBR_UPSTREAM}" \
-  -r "${DNSPBR_RANGE}" &
-
+    -a "${DNSPBR_LISTEN}" \
+    -p "${DNSPBR_PORT}" \
+    -u "${DNSPBR_UPSTREAM}" \
+    -r "${DNSPBR_RANGE}" &
 DNSMAP_PID=$!
 
-wait -n "${AWG_PID}" "${DNSMAP_PID}" 2>/dev/null || wait "${AWG_PID}"
+wait "${AWG_PID}" || true
