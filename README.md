@@ -11,9 +11,10 @@ Published as a single multi-arch manifest (`linux/arm/v7`, `linux/arm64`, `linux
   LAN Client
     |-- (1) DNS Query (:53) ------------+
     |-- (2) Traffic -> 10.64.0.0/15 -+  |
-                                     |  |
-+------------------------------------|--|-----------------------------------+
-| Container: postmdk/awg-dnspbr      v  v                                   |
+    |-- (3) Other traffic to awg  +  |  |
+                                  |  |  |
++---------------------------------|--|--|-----------------------------------+
+| Container: postmdk/awg-dnspbr   v  v  v                                   |
 |                                                                           |
 |   +--------------------+         +------------------------------------+   |
 |   |       dnsmap       |-------->| NAT & Firewall (auto-detected)     |   |
@@ -30,6 +31,7 @@ Published as a single multi-arch manifest (`linux/arm/v7`, `linux/arm64`, `linux
               | UDP (bypass route via eth0 gateway)
               v
       [ Remote AWG Server ]
+
 
 Environment Variables
 Required:
