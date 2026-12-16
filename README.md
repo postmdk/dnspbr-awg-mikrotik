@@ -5,7 +5,7 @@ Multi-architecture container image for MikroTik RouterOS that runs `awg-proxy` a
 Published as a single multi-arch manifest (`linux/arm/v7`, `linux/arm64`, `linux/amd64`) with architecture-aware build and firewall selection:
 
 * **`linux/arm/v7` (`armv7l`, e.g. MikroTik hAP ac²):** built with `dnsmap-iptables` and uses `iptables-legacy` (`nat` table `MASQUERADE` and `DNSMAP`).
-* **`linux/arm64` and `linux/amd64` (e.g. MikroTik hAP ax3, x86_64):** built with `dnsmap` and uses `nftables` (`table inet awg_nat` with `masquerade` on `wg0`).
+* **`linux/arm64` and `linux/amd64` (e.g. MikroTik hAP ax3, x86_64 Supported only on Mikrotik ROS >= 7.21):** built with `dnsmap` and uses `nftables` (`table inet awg_nat` with `masquerade` on `wg0`).
 
 ```text
   LAN Client
