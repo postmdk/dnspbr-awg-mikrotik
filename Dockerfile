@@ -5,8 +5,7 @@ RUN apk add --no-cache \
     build-base \
     git \
     linux-headers \
-    pkgconfig \
-    ldns-dev
+    pkgconfig
 
 RUN case "$TARGETPLATFORM" in \
       "linux/arm/v7") \
@@ -41,7 +40,6 @@ ARG TARGETPLATFORM
 RUN apk add --no-cache \
     wireguard-tools-wg-quick \
     iproute2 \
-    ldns \
     libstdc++ \
     libgcc \
     ca-certificates \
