@@ -40,6 +40,19 @@ AWG_CLIENT_PRIV — client AmneziaWG private key
 AWG_CLIENT_PUB — client AmneziaWG public key
 AWG_SERVER_PUB — server AmneziaWG public key
 AWG_REMOTE — remote AmneziaWG/proxy endpoint (ip:port or [ipv6]:port)
+AWG_JC
+AWG_MIN
+AWG_MAX
+AWG_H1
+AWG_H2
+AWG_H3
+AWG_H4
+AWG_S1
+AWG_S2
+...
+```
+see https://github.com/timbrs/amneziawg-mikrotik-c
+```text
 
 Tunnel & Interface:
 AWG_ADDR (default: 10.7.1.6/24 in entrypoint-arm64.sh, 10.7.1.5/24 in entrypoint-armV7.sh) — address assigned to wg0
@@ -69,6 +82,5 @@ DOCKER_ROUTE_TABLE (default: 101) — routing table ID for incoming traffic on D
 ```text
 All transit traffic arriving at the container is routed through wg0 such as fake-IP connections to 10.64.0.0/15 except the underlying proxy transport to AWG_REMOTE.
 ```
-see https://github.com/timbrs/amneziawg-mikrotik-c
 
 see https://github.com/postmdk/dnsmap
