@@ -50,18 +50,15 @@ AWG_H4
 AWG_S1
 AWG_S2
 ...
-```
-see https://github.com/timbrs/amneziawg-mikrotik-c
-```text
-
 Tunnel & Interface:
 AWG_ADDR (default: 10.7.1.6/24 in entrypoint-arm64.sh, 10.7.1.5/24 in entrypoint-armV7.sh) — address assigned to wg0
-
 AWG_PSK (optional) — AmneziaWG preshared key
 AWG_MTU (default: 1420) — MTU for wg0
 AWG_LOCAL_PORT (default: 51820) — local UDP port on 127.0.0.1 for awg-proxy
 AWG_PARAMS (optional) — extra CLI arguments passed to awg-proxy
-
+```
+see https://github.com/timbrs/amneziawg-mikrotik-c
+```text
 DNS & Redirection (dnsmap):
 
 DNSPBR_LISTEN (default: 0.0.0.0) — DNS listen address
