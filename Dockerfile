@@ -38,12 +38,13 @@ FROM alpine:3.20
 ARG TARGETPLATFORM
 
 RUN apk add --no-cache \
-    wireguard-tools-wg-quick \
+#    wireguard-tools-wg-quick \
+    wireguard-tools \
     iproute2 \
     libstdc++ \
-    libgcc \
-    ca-certificates \
-    tzdata && \
+    libgcc && \
+#    ca-certificates \
+#    tzdata && \
     case "$TARGETPLATFORM" in \
       "linux/arm/v7") \
         apk add --no-cache iptables iptables-legacy \

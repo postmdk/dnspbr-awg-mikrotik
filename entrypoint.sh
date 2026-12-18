@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -eu
 
 AWG_ADDR="${AWG_ADDR:-10.7.1.6/24}"
 AWG_CLIENT_PRIV="${AWG_CLIENT_PRIV:?AWG_CLIENT_PRIV is required}"
@@ -24,21 +24,55 @@ ARCH="$(uname -m)"
 AWG_PID=""
 DNSMAP_PID=""
 AWG_REMOTE_HOST=""
+CLEANED=0
 
-cleanup() {
-    echo "Stopping services..."
-    [ -n "${DNSMAP_PID}" ] && kill "${DNSMAP_PID}" 2>/dev/null || true
-    [ -n "${AWG_PID}" ] && kill "${AWG_PID}" 2>/dev/null || true
+fw_setup() {
+    case "${ARCH}" in
+        armv7l)
+            if ! iptables-legacy -w -t nat -C POSTROUTING -o wg0 -j MASQUERADE 2>/dev/null; then
+                iptables-legacy -w -t nat -A POSTROUTING -o wg0 -j MASQUERADE
+            fi
+            ;;
+        aarch64|x86_64)
+            nft delete table inet awg_nat 2>/dev/null || true
+            nft -f - <<EOF
+table inet awg_nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "wg0" masquerade
+    }
+}
+EOF
+            ;;
+        *)
+            echo "ERROR: unsupported architecture: ${ARCH}" >&2
+            exit 1
+            ;;
+    esac
+}
 
+fw_cleanup() {
     case "${ARCH}" in
         armv7l)
             iptables-legacy -w -t nat -D POSTROUTING -o wg0 -j MASQUERADE 2>/dev/null || true
-            iptables-legacy -w -t nat -D PREROUTING -d "${DNSPBR_RANGE}" -j DNSMAP 2>/dev/null || true
             ;;
-        *)
+        aarch64|x86_64)
             nft delete table inet awg_nat 2>/dev/null || true
             ;;
     esac
+}
+
+cleanup() {
+    [ "${CLEANED}" -eq 1 ] && return 0
+    CLEANED=1
+
+    echo "Stopping services..."
+    [ -n "${DNSMAP_PID}" ] && kill "${DNSMAP_PID}" 2>/dev/null || true
+    [ -n "${AWG_PID}" ] && kill "${AWG_PID}" 2>/dev/null || true
+    wait "${DNSMAP_PID}" 2>/dev/null || true
+    wait "${AWG_PID}" 2>/dev/null || true
+
+    fw_cleanup
 
     ip rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
     ip -6 rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
@@ -51,22 +85,30 @@ cleanup() {
     fi
 
     ip link del wg0 2>/dev/null || true
+}
+
+on_signal() {
+    cleanup
     exit 0
 }
-trap cleanup TERM INT
+trap on_signal TERM INT
 
+# 1. AmneziaWG proxy
+# shellcheck disable=SC2086
 /usr/local/bin/awg-proxy \
     -l "127.0.0.1:${AWG_LOCAL_PORT}" \
     -r "${AWG_REMOTE}" \
     ${AWG_PARAMS} &
 AWG_PID=$!
 
+# 2. WireGuard interface
 ip link del wg0 2>/dev/null || true
 ip link add wg0 type wireguard
 ip address add "${AWG_ADDR}" dev wg0
 ip link set mtu "${AWG_MTU}" up dev wg0
 
 WG_CONF="/tmp/wg0.conf"
+umask 077
 cat > "${WG_CONF}" <<EOF
 [Interface]
 PrivateKey = ${AWG_CLIENT_PRIV}
@@ -85,6 +127,7 @@ fi
 wg setconf wg0 "${WG_CONF}"
 rm -f "${WG_CONF}"
 
+# 3. Маршрут до endpoint в обход wg0
 case "${AWG_REMOTE}" in
     \[*\]:*)
         AWG_REMOTE_HOST="${AWG_REMOTE#\[}"
@@ -117,7 +160,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "${ENDPOINT_DEV}" ]; then
-    echo "ERROR: cannot determine route to AWG_REMOTE=${AWG_REMOTE_HOST}"
+    echo "ERROR: cannot determine route to AWG_REMOTE=${AWG_REMOTE_HOST}" >&2
+    cleanup
     exit 1
 fi
 
@@ -138,6 +182,7 @@ case "${AWG_REMOTE_HOST}" in
         ;;
 esac
 
+# 4. Маршрутизация через wg0 и таблица PBR
 ip route replace default dev wg0
 ip -6 route replace default dev wg0 2>/dev/null || true
 
@@ -150,25 +195,10 @@ ip rule add iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" pref 300
 ip -6 rule del iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" 2>/dev/null || true
 ip -6 rule add iif "${DOCKER_INTERFACE}" lookup "${DOCKER_ROUTE_TABLE}" pref 300 2>/dev/null || true
 
-case "${ARCH}" in
-    armv7l)
-        if ! iptables-legacy -w -t nat -C POSTROUTING -o wg0 -j MASQUERADE 2>/dev/null; then
-            iptables-legacy -w -t nat -A POSTROUTING -o wg0 -j MASQUERADE
-        fi
-        ;;
-    *)
-        nft delete table inet awg_nat 2>/dev/null || true
-        nft -f - <<EOF
-table inet awg_nat {
-    chain postrouting {
-        type nat hook postrouting priority srcnat; policy accept;
-        oifname "wg0" masquerade
-    }
-}
-EOF
-        ;;
-esac
+# 5. NAT под архитектуру
+fw_setup
 
+# 6. dnsmap
 /usr/local/bin/dnsmap \
     -a "${DNSPBR_LISTEN}" \
     -p "${DNSPBR_PORT}" \
@@ -176,4 +206,11 @@ esac
     -r "${DNSPBR_RANGE}" &
 DNSMAP_PID=$!
 
-wait "${AWG_PID}" || true
+# 7. Контроль обоих демонов
+while kill -0 "${AWG_PID}" 2>/dev/null && kill -0 "${DNSMAP_PID}" 2>/dev/null; do
+    sleep 2
+done
+
+echo "ERROR: background service exited (awg-proxy or dnsmap)" >&2
+cleanup
+exit 1
